@@ -53,7 +53,7 @@ This is a text completion model. A sentence fragment usually works better than a
 Use Python 3.12, g++ with OpenMP, Python development headers, curl and about 2 GB of free RAM for startup. The first run downloads about 550 MB from the [GPT-2 model repository](https://huggingface.co/openai-community/gpt2). The checkpoint and tokenizer have pinned hashes. No model key is needed.
 
 ~~~sh
-git clone https://github.com/mohammadbharmal36-oss/TensorForge.git
+git clone https://github.com/mohammadbharmal36-oss/Tensorforge.git
 cd TensorForge
 python3 -m venv .venv
 . .venv/bin/activate
