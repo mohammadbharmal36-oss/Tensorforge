@@ -3,3 +3,5 @@ models/
 __pycache__/
 .venv/
 wheels/
+public/
+.vercel/

@@ -1,0 +1,8 @@
+models/
+wheels/
+*.so
+.venv/
+__pycache__/
+public/
+playground.png
+/requirements.txt

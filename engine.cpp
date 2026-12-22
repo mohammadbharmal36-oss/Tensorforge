@@ -1,6 +1,9 @@
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#ifdef _OPENMP
 #include <omp.h>
+#endif
 #include <pybind11/numpy.h>
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -16,13 +19,20 @@ struct Tensor {
   Tensor(int r, int c) : rows(r), cols(c), a(r * c) {}
   float *operator[](int i) { return a.data() + i * cols; }
 };
-Vec read(py::dict &w, string name, vector<py::ssize_t> shape) {
-  auto a =
-      py::array_t<float, py::array::c_style | py::array::forcecast>::ensure(
-          w[py::str(name)]);
-  if (!a || a.request().shape != shape)
-    throw invalid_argument(name + " shape");
-  return Vec(a.data(), a.data() + a.size());
+template <typename T = float>
+vector<T> read(py::dict &w, string name, vector<py::ssize_t> shape) {
+  auto a = w[py::str(name)].cast<py::buffer>().request();
+  if (a.shape != shape || a.format != py::format_descriptor<T>::format())
+    throw invalid_argument(name + " shape or dtype");
+  py::ssize_t stride = sizeof(T);
+  for (int i = int(shape.size()) - 1; i >= 0; --i) {
+    if (a.strides[i] != stride)
+      throw invalid_argument(name + " not contiguous");
+    stride *= shape[i];
+  }
+  vector<T> values(a.size);
+  std::memcpy(values.data(), a.ptr, a.size * sizeof(T));
+  return values;
 }
 // Each output channel has contiguous weights, and optionally one INT8 scale.
 struct Linear {
@@ -31,6 +41,13 @@ struct Linear {
   vector<int8_t> packed;
   Linear(py::dict &w, string name, int i, int o, bool quant, bool tied = false)
       : in(i), out(o), bias(o) {
+    if (quant && w.contains(py::str(name + ".scale"))) {
+      packed = read<int8_t>(w, name + ".weight", {o, i});
+      scale = read(w, name + ".scale", {o});
+      if (!tied)
+        bias = read(w, name + ".bias", {o});
+      return;
+    }
     Vec raw =
         read(w, name + ".weight",
              tied ? vector<py::ssize_t>{o, i} : vector<py::ssize_t>{i, o});
@@ -180,7 +197,12 @@ struct Model {
     for (int i = 0; i < L; i++)
       blocks.emplace_back(w, "h." + to_string(i) + ".", q);
   }
-  py::array_t<float> step(vector<int> ids, Batch batch, bool logits) {
+#ifdef FORGE_DEMO
+  using Output = vector<Vec>;
+#else
+  using Output = py::array_t<float>;
+#endif
+  Output step(vector<int> ids, Batch batch, bool logits) {
     int n = ids.size();
     if (n < 1 || n > 32 || batch.size() != ids.size() ||
         set<Cache *>(batch.begin(), batch.end()).size() != ids.size())
@@ -193,11 +215,17 @@ struct Model {
         x[b][i] =
             embedding.lookup(ids[b], i) + positions[batch[b]->pos * D + i];
     }
+#ifdef FORGE_DEMO
+    Output output(n);
+#else
     py::array_t<float> output({n, logits ? V : 0});
     auto dest = output.mutable_data();
+#endif
     {
       py::gil_scoped_release release;
+#ifdef _OPENMP
       omp_set_num_threads(threads);
+#endif
       for (int l = 0; l < L; l++)
         blocks[l].apply(x, batch, l);
       for (auto c : batch)
@@ -205,7 +233,12 @@ struct Model {
       if (logits) {
         auto y = final_norm(x);
         auto scores = embedding(y);
+#ifdef FORGE_DEMO
+        for (int i = 0; i < n; i++)
+          output[i].assign(scores[i], scores[i] + V);
+#else
         copy(scores.a.begin(), scores.a.end(), dest);
+#endif
       }
     }
     return output;

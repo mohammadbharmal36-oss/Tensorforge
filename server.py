@@ -3,14 +3,23 @@
 import asyncio, time, os, json, uuid
 from collections import deque
 from contextlib import asynccontextmanager, suppress
-import numpy as np
+import random
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse, PlainTextResponse
 from pydantic import BaseModel, Field, ConfigDict
 from typing import Literal
 import forge
-from runtime import load, tokenizer, sample
 
+if os.getenv("FORGE_DEMO") == "1":
+    from hosted import load, tokenizer, sample
+
+    new_rng = random.Random
+else:
+    from runtime import load, tokenizer, sample
+    from numpy.random import default_rng as new_rng
+
+DEMO = os.getenv("FORGE_DEMO") == "1"
+CONTEXT = 192 if DEMO else 1024
 precision = os.getenv("PRECISION", "fp32")
 tok = tokenizer()
 pending = deque()
@@ -22,7 +31,7 @@ clock = time.perf_counter
 class Request(BaseModel):
     model: Literal["gpt2"] = "gpt2"
     prompt: str = Field(min_length=1, max_length=8192)
-    max_tokens: int = Field(default=48, ge=1, le=256)
+    max_tokens: int = Field(default=48, ge=1, le=64 if DEMO else 256)
     temperature: float = Field(default=0.8, ge=0, le=2)
     top_k: int = Field(default=40, ge=1, le=200)
     seed: int | None = Field(default=None, ge=0, le=2**32 - 1)
@@ -38,7 +47,7 @@ class Job:
         self.out = []
         self.sent = ""
         self.cache = forge.Cache()
-        self.rng = np.random.default_rng(r.seed)
+        self.rng = new_rng(r.seed)
         self.events = asyncio.Queue()
         self.start = clock()
         self.first = None
@@ -170,9 +179,9 @@ async def models():
 @app.post("/v1/completions")
 async def complete(r: Request):
     ids = tok.encode(r.prompt).ids
-    if not ids or len(ids) + r.max_tokens > 1024:
-        raise HTTPException(422, "Use 1–1024 total tokens")
-    if len(pending) >= 24:
+    if not ids or len(ids) + r.max_tokens > CONTEXT:
+        raise HTTPException(422, f"Use 1–{CONTEXT} total tokens")
+    if len(pending) >= (4 if DEMO else 24):
         raise HTTPException(429, "Queue full")
     job = Job(r, ids)
     pending.append(job)

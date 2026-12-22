@@ -1,4 +1,5 @@
 import numpy as np
+from pathlib import Path
 from safetensors.numpy import load_file
 from tokenizers import Tokenizer
 import forge
@@ -8,7 +9,13 @@ def load(precision="fp32", threads=2):
     if precision not in ("int8", "fp32"):
         raise ValueError("Expected fp32 or int8")
     return forge.Model(
-        load_file("models/model.safetensors"), precision == "int8", threads
+        load_file(
+            "models/int8.safetensors"
+            if precision == "int8" and Path("models/int8.safetensors").exists()
+            else "models/model.safetensors"
+        ),
+        precision == "int8",
+        threads,
     )
 
 

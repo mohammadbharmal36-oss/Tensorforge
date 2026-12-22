@@ -1,0 +1,15 @@
+{
+  "framework": null,
+  "buildCommand": "sh deploy.sh",
+  "outputDirectory": "public",
+  "functions": {
+    "api/index.py": {
+      "includeFiles": "{forge*.so,models/int8.safetensors,models/tokenizer.json,server.py,hosted.py,index.html}",
+      "excludeFiles": "{models/model.safetensors,wheels/**,.venv/**}",
+      "maxDuration": 60
+    }
+  },
+  "rewrites": [
+    {"source":"/(v1/.*|stats|metrics|docs|openapi.json)", "destination":"/api/index"}
+  ]
+}

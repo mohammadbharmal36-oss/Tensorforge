@@ -1,14 +1,60 @@
 # TensorForge
 
-A CPU runtime for GPT-2 small (124M) with a browser playground. The C++20 forward pass uses no PyTorch, ONNX or BLAS. Python handles pretrained file loading, BPE tokenization, sampling and HTTP. PyTorch runs only in the independent numerical check.
+[Live playground](https://tensorforge-bharmal.vercel.app/) · [API reference](https://tensorforge-bharmal.vercel.app/docs) · [Local setup](#start-on-linux) · [Benchmark](#local-cpu-benchmark)
+
+TensorForge runs GPT-2 small (124 million parameters) on a CPU. It implements the forward pass in C++20, exposes it through a Python extension and streams generated text to a browser. No paid inference service or GPU is required.
+
+Try **The first computer was built to** in the playground. Set temperature to zero to select the most likely token, then try 0.8 with a fixed seed. Watch the first-token delay and the subsequent decoding speed separately. The prompt requires processing its entire prefix before the first output appears.
 
 ![TensorForge playground](playground.png)
+
+## Architecture
+
+~~~text
+Browser or API client
+        |
+        v
+FastAPI request queue --> per-request sampler --> JSON or SSE
+        |                        ^
+        v                        |
+Continuous batch scheduler       |
+        |                        |
+        v                        |
+pybind11  ->  C++20 model  ->  next-token logits
+                   |
+          private K/V per sequence
+~~~
+
+| Component | Responsibility |
+| --- | --- |
+| [engine.cpp](engine.cpp) | C++ tensor storage, linear kernels, layer normalization, causal attention, GELU, residuals, cached decoding and tied embeddings |
+| [runtime.py](runtime.py) | Tokenizer, safetensors loading, sampling and CLI |
+| [server.py](server.py) | Admission control, batching, request cancellation, metrics and streaming |
+| [index.html](index.html) | Browser controls, output stream and performance counters |
+| [verify.py](verify.py) | Full-sequence PyTorch reference and cache isolation checks |
+| [benchmark.py](benchmark.py) | Repeated cached and uncached CPU runs |
+| [smoke.py](smoke.py) | Compares streaming with non-streaming output on a single server |
+| [pack.py](pack.py) | Converts the verified checkpoint to row-wise INT8 for hosting |
+
+The C++ forward pass has no PyTorch, ONNX or BLAS dependency. TensorForge uses Hugging Face Tokenizers for byte-pair encoding and safetensors for model loading. PyTorch is only needed for numerical verification.
+
+### Try the live API
+
+~~~sh
+curl -N https://tensorforge-bharmal.vercel.app/v1/completions \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"gpt2","prompt":"The first computer was built to","max_tokens":16,"temperature":0,"stream":true}'
+~~~
+
+This is a text completion model. A sentence fragment usually works better than a chat instruction.
 
 ## Start on Linux
 
 Use Python 3.12, g++ with OpenMP, Python development headers, curl and about 2 GB of free RAM for startup. The first run downloads about 550 MB from the [GPT-2 model repository](https://huggingface.co/openai-community/gpt2). The checkpoint and tokenizer have pinned hashes. No model key is needed.
 
 ~~~sh
+git clone https://github.com/mohammadbharmal36-oss/TensorForge.git
+cd TensorForge
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
@@ -79,3 +125,34 @@ Two CPU threads on a two-core quota, GPT-2 small, batch size one. Median of thre
 | INT8 | On | 59.53 | 84.7 |
 
 Caching reduces repeated work after the first token. The first token still requires reading the entire prompt. Hardware, concurrent load, prompt length and compiler flags affect results.
+
+## Vercel deployment
+
+The hosted playground runs the same C++ transformer with a smaller request budget. The deployed model is **GPT-2 small with INT8 weights**. The first request to a cold instance can take longer while the extension and weights load.
+
+| Setting | Local default | Live demo |
+| --- | ---: | ---: |
+| Weight format | FP32 | INT8 |
+| Prompt plus output | 1,024 tokens | 192 tokens |
+| Maximum output | 256 tokens | 64 tokens |
+| CPU execution | Two OpenMP threads | Single thread with SIMD |
+| Waiting jobs per instance | 24 | 4 |
+
+To deploy a fork, import the repository root into Vercel with the **Other** preset. Keep the settings from [vercel.json](vercel.json). The Linux build requires network access to PyPI and Hugging Face. No credentials are needed for these public model files.
+
+1. [deploy.sh](deploy.sh) creates the static UI and compiles the native extension for Python 3.12.
+2. [fetch.sh](fetch.sh) verifies SHA-256 digests of the model and tokenizer at a pinned revision.
+3. [pack.py](pack.py) omits unused attention masks, transposes projection weights and writes the 122 MiB INT8 checkpoint. The deployment excludes the 523 MiB FP32 file.
+4. [api/index.py](api/index.py) selects the demo settings. Each function instance maintains its own queue and metrics. Requests routed to different instances do not share counters or batches.
+
+### Request behavior
+
+- A seed controls sampling for an individual request. The hosted adapter uses Python’s random generator and heap-based top-k selection to avoid bundling NumPy. The local version uses NumPy, so the same seed can produce different text across environments. Temperature zero and top-k one both select greedy decoding.
+- Streaming clients receive JSON events with incremental text, then a final event with usage and timing, followed by `[DONE]`.
+- HTTP 422 indicates invalid input or a token budget violation. Shorten the prompt or lower `max_tokens`. HTTP 429 indicates a full queue. Retry later.
+- Server timing excludes the network round trip. The benchmark above measures the model loop on a local machine, so its numbers should not be interpreted as hosted throughput.
+- The hosted demo sends prompts to the Vercel function. Keep confidential prompts local. For a sustained public workload, configure abuse controls and spending limits at the hosting layer.
+
+### Model attribution
+
+The pretrained weights and tokenizer come from [OpenAI GPT-2 via Hugging Face](https://huggingface.co/openai-community/gpt2/tree/607a30d783dfa663caf39e06633721c8d4cfcd7e). See the [model card](https://huggingface.co/openai-community/gpt2) for licensing, training context and limitations. The source archive excludes all model weights.
