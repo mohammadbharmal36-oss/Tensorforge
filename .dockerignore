@@ -1,0 +1,5 @@
+models/
+*.so
+__pycache__/
+.venv/
+.git/

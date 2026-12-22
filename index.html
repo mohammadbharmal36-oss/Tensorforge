@@ -1,0 +1,88 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TensorForge • CPU playground</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#111416;color:#f2f2e9;font:15px/1.55 system-ui,sans-serif;--lime:#cefa83;--line:#363b3d}
+main,header{max-width:1140px;margin:auto;padding:24px 5%}header,.line,footer{display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap}
+header{border-bottom:1px solid var(--line)}strong{font-size:21px;letter-spacing:-1px}strong i{font-style:normal;color:var(--lime);margin-right:10px}
+h1{font-size:clamp(36px,5vw,60px);letter-spacing:-.055em;line-height:1.05;margin:26px 0 10px}
+p,small,label,a{color:#afb7b7}p{margin:0 0 28px}kbd,small,label,output,footer{font:13px/1.6 monospace}
+section{display:grid;grid-template-columns:2.2fr 1fr;border:1px solid var(--line);border-radius:16px;overflow:hidden;background:#191d20}
+article,aside{padding:26px}aside{border-left:1px solid var(--line);background:#161a1c}
+textarea,input,button,select{font:inherit;color:inherit}textarea{resize:vertical;display:block;background:transparent;border:0;width:100%;padding:20px 0;min-height:120px;font-size:21px}
+button,select{cursor:pointer;background:#24292b;border:1px solid #3a4042;border-radius:8px;padding:7px 10px;font-size:13px}button:hover{border-color:var(--lime)}
+#run{background:var(--lime);color:#17220e;font-weight:700;padding:11px 20px;font-size:15px}
+#result{white-space:pre-wrap;overflow-wrap:anywhere;margin:16px 0;min-height:150px;font-size:18px;line-height:1.65}
+hr{border:none;border-bottom:1px solid var(--line);margin:24px 0}
+label{display:block;margin:20px 0 8px}input{width:100%;accent-color:var(--lime)}output{float:right;color:#fff}input[type=number]{background:#111416;border:1px solid var(--line);padding:9px;border-radius:6px}
+small,kbd{color:var(--lime)}footer{padding:22px 0;color:#abb5b3}footer b{display:block;color:white;font:24px system-ui}#state{color:var(--lime)}
+@media(max-width:700px){section{display:block}aside{border:0;border-top:1px solid var(--line)}article,aside{padding:18px}footer{display:grid;grid-template-columns:1fr 1fr}}
+</style>
+<header><strong><i>◢◢</i>TensorForge</strong><small id="state">Connecting…</small><a href="/docs">API reference ↗</a></header>
+<main><h1>Inference playground</h1><p>Continue a passage with GPT-2 · 124M parameters · C++20 on CPU</p>
+<section><article>
+<div class="line"><small>01 &nbsp; PROMPT</small><select id="example" aria-label="Example prompt"><option>Science fiction</option><option>Engineering</option><option>Travel</option></select></div>
+<textarea maxlength="4096" aria-label="Prompt" id="prompt">The last signal from the lunar station arrived at midnight. It read</textarea>
+<div class="line"><button id="run">Generate ↗</button><label style="margin:0" id="status" role="status">Ready</label></div><hr>
+<div class="line"><small>02 &nbsp; COMPLETION</small><button id="copy">Copy</button></div>
+<div id="result">Your continuation will appear here.</div>
+</article><aside><small>PARAMETERS</small>
+<label>Max tokens <output>48</output><input id="limit" type="range" min="1" max="256" value="48"></label>
+<label>Temperature <output>0.8</output><input id="temp" type="range" min="0" max="2" step=".1" value=".8"></label>
+<label>Top K <output>40</output><input id="top" type="range" min="1" max="200" value="40"></label>
+<label>Seed<input id="seed" type="number" min="0" max="4294967295" value="42"></label>
+<hr><small>LIVE ENGINE</small><p id="activity">Waiting for telemetry</p>
+</aside></section>
+<footer><div>First token<b id="ttft">—</b></div><div>Decode tok/s<b id="rate">—</b></div><div>Output tokens<b id="count">—</b></div><div>Total time<b id="time">—</b></div></footer>
+<p>GPT-2 predicts continuations. It can produce inaccurate or offensive text.</p></main>
+<script>
+const $=id=>document.getElementById(id), initial=$('prompt').value
+$('example').onchange=e=>$('prompt').value=[initial,'The most important property of a distributed system is','On my first morning in Kyoto, I walked'][e.target.selectedIndex]
+document.querySelectorAll('input[type=range]').forEach(i=>i.oninput=()=>i.previousElementSibling.value=i.value)
+async function stats(){
+ try{let d=await (await fetch('/stats')).json()
+ $('state').textContent='● Online / '+d.precision.toUpperCase()
+ $('activity').textContent=d.active+' active · '+d.queued+' queued · '+d.tokens+' tokens'
+ }catch{$('state').textContent='Offline'}
+}
+stats();setInterval(stats,1500)
+$('copy').onclick=async()=>{try{await navigator.clipboard.writeText($('result').textContent);$('copy').textContent='Copied'}catch{$('copy').textContent='Select text to copy'}}
+let controller
+$('run').onclick=async()=>{
+ if(controller){controller.abort();return}
+ controller=new AbortController()
+ $('run').textContent='Stop ■';$('copy').textContent='Copy';$('result').textContent='';$('status').textContent='Processing prompt…'
+ for(let key of ['ttft','rate','count','time'])$(key).textContent='—'
+ let started=performance.now(),first=0,n=0
+ try{
+ const response=await fetch('/v1/completions',{method:'POST',signal:controller.signal,headers:{'Content-Type':'application/json'},body:JSON.stringify({prompt:$('prompt').value,max_tokens:+$('limit').value,temperature:+$('temp').value,top_k:+$('top').value,seed:+$('seed').value,stream:true})})
+ if(!response.ok)throw Error(response.status===422?'Check prompt, seed and 1024-token limit':'Request failed · '+response.status)
+ const reader=response.body.pipeThrough(new TextDecoderStream()).getReader()
+ let buf=''
+ while(true){
+ const {done,value}=await reader.read()
+ if(done)break
+ buf+=value
+ const lines=buf.split('\n\n');buf=lines.pop()
+ for(const line of lines){
+ if(line==='data: [DONE]')continue
+ const d=JSON.parse(line.slice(6))
+ if(d.error)throw Error(d.error)
+ const now=performance.now()
+ first ||= now
+ $('status').textContent='Streaming…'
+ $('result').textContent+=d.choices[0].text
+ $('count').textContent=++n
+ $('rate').textContent=n>1?((n-1)*1000/(now-first)).toFixed(1):'—'
+ $('time').textContent=((now-started)/1000).toFixed(2)+' s'
+ $('ttft').textContent=Math.round(first-started)+' ms'
+ if(d.metrics){
+ $('ttft').textContent=d.metrics.ttft_ms+' ms';$('rate').textContent=d.metrics.decode_tps
+ $('status').textContent='Complete · '+d.usage.total_tokens+' total tokens'
+ }
+ }
+ }
+ }catch(e){$('status').textContent=e.name==='AbortError'?'Stopped':e.message}
+ finally{controller=null;$('run').textContent='Generate ↗'}
+}
+</script></html>
