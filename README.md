@@ -54,7 +54,7 @@ Use Python 3.12, g++ with OpenMP, Python development headers, curl and about 2 G
 
 ~~~sh
 git clone https://github.com/mohammadbharmal36-oss/Tensorforge.git
-cd TensorForge
+cd Tensorforge
 python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
